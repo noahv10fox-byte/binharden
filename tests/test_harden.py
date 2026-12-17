@@ -230,7 +230,7 @@ def test_cli_human_json_and_strict(tmp_path, capsys: pytest.CaptureFixture[str])
     with pytest.raises(SystemExit) as exc:
         main(["--version"])
     assert exc.value.code == 0
-    assert capsys.readouterr().out.strip() == "binharden 0.1.0"
+    assert capsys.readouterr().out.strip() == "binharden 0.2.0"
 
 
 def test_parser_errors() -> None:
@@ -274,7 +274,134 @@ def test_parser_warning_paths() -> None:
     )
     bad_shstr = parse_elf(build_elf(shstrndx_override=99))
     assert any("out of range" in warning for warning in bad_shstr.parse_warnings)
-    sectionless = _patch_header(build_elf(sectionless=True), 40, "Q", 64)
-    assert any(
-        "extended section numbering" in warning for warning in parse_elf(sectionless).parse_warnings
+
+
+def test_extended_numbering_is_resolved() -> None:
+    data = build_elf()
+    extended = _patch_header(data, 60, "H", 0)
+    extended = _patch_header(extended, 62, "H", 0xFFFF)
+    extended = _patch_header(extended, 56, "H", 0xFFFF)
+    original_phnum = struct.unpack_from("<H", data, 56)[0]
+    extended = _patch_section(extended, 0, 32, "Q", 10)
+    extended = _patch_section(extended, 0, 40, "I", 9)
+    extended = _patch_section(extended, 0, 44, "I", original_phnum)
+    image = parse_elf(extended)
+    assert image.header.shnum == 10
+    assert image.header.shstrndx == 9
+    assert len(image.segments) == original_phnum
+    assert [section.name for section in image.sections][1] == ".text"
+
+
+def test_pie_kind_canary_variants_textrel_and_fortify() -> None:
+    from dataclasses import replace
+
+    pie = analyze_binary(parse_elf(build_elf(bind_now=True)))
+    assert pie.pie_kind == "pie"
+    shared = analyze_binary(parse_elf(build_elf(interp=False, pie_flag=False, bind_now=True)))
+    assert shared.pie == "yes"
+    assert shared.pie_kind == "shared"
+    exec_report = analyze_binary(parse_elf(build_elf(e_type=2, gnu_stack=True)))
+    assert exec_report.pie_kind == "exec"
+    other = analyze_binary(parse_elf(build_elf(e_type=4, entry=0)))
+    assert other.pie_kind == "other"
+
+    local_canary = build_elf(bind_now=True, imports=("puts", "__stack_chk_fail_local"))
+    result = analyze_binary(parse_elf(local_canary))
+    assert result.canary == "yes"
+    assert result.fortify == "no"
+
+    fortified = build_elf(
+        bind_now=True,
+        imports=("puts", "__stack_chk_fail", "__memcpy_chk", "my_chk"),
     )
+    result = analyze_binary(parse_elf(fortified))
+    assert result.fortify == "yes"
+    assert result.fortified_functions == ("__memcpy_chk", "my_chk")
+
+    image = parse_elf(build_elf(bind_now=True))
+    with_textrel = replace(image, dynamic=replace(image.dynamic, textrel=True))
+    report = analyze_binary(with_textrel)
+    assert report.textrel is True
+    assert any("TEXTREL" in item for item in report.recommendations)
+    assert report_to_dict("x", with_textrel, report)["textrel"] is True
+
+
+def test_cli_multi_directory_stdin_and_min_score(
+    tmp_path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io
+    import sys
+
+    good_data = build_elf(
+        bind_now=True,
+        imports=("puts", "__printf_chk", "__stack_chk_fail"),
+    )
+    weak_data = build_elf(bind_now=False, imports=("puts",))
+    bdir = tmp_path / "bins"
+    nested = bdir / "nested"
+    nested.mkdir(parents=True)
+    (bdir / "good.elf").write_bytes(good_data)
+    (nested / "weak.elf").write_bytes(weak_data)
+    (bdir / "notes.txt").write_text("skip me", encoding="utf-8")
+
+    assert main([str(bdir)]) == 0
+    out = capsys.readouterr().out
+    assert "== " in out and "good.elf" in out and "weak.elf" in out
+    assert "notes.txt" not in out
+    assert "total files: 2, score total: 7/10" in out
+
+    assert main([str(bdir), "--min-score", "3"]) == 1
+    capsys.readouterr()
+    assert main([str(bdir), "--min-score", "2"]) == 0
+    capsys.readouterr()
+    assert main([str(bdir / "nested"), "--strict"]) == 1
+    capsys.readouterr()
+
+    assert main([str(bdir), "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["file_count"] == 2
+    assert data["score_total"] == 7
+    assert data["max_score_total"] == 10
+    assert len(data["files"]) == 2
+
+    bad = tmp_path / "bad.bin"
+    bad.write_bytes(b"not an elf")
+    assert main([str(bdir / "good.elf"), str(bad)]) == 1
+    captured = capsys.readouterr()
+    assert "good.elf" in captured.out
+    assert "bad.bin" in captured.err
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert main([str(empty)]) == 1
+    assert "contains no ELF files" in capsys.readouterr().err
+
+    monkeypatch.setattr(sys, "stdin", type("FakeStdin", (), {"buffer": io.BytesIO(good_data)})())
+    assert main(["-", "--json"]) == 0
+    stdin_data = json.loads(capsys.readouterr().out)
+    assert stdin_data["file"] == "-"
+    assert stdin_data["score"] == 5
+
+    with pytest.raises(SystemExit) as exc:
+        main([str(bdir / "good.elf"), "--min-score", "9"])
+    assert exc.value.code == 2
+
+
+def test_fuzz_mutated_elf_never_crashes() -> None:
+    import contextlib
+    import random
+
+    good = bytearray(build_elf(bind_now=True, imports=("puts", "__printf_chk")))
+    rng = random.Random(90210)
+    for _ in range(250):
+        mutated = bytearray(good)
+        for _ in range(rng.randint(1, 5)):
+            mutated[rng.randrange(len(mutated))] = rng.randrange(256)
+        try:
+            result = analyze_binary(parse_elf(bytes(mutated)))
+        except ELFError:
+            continue
+        assert 0 <= result.score <= result.max_score
+    for size in range(0, 80):
+        with contextlib.suppress(ELFError):
+            parse_elf(bytes(good[:size]))

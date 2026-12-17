@@ -5,32 +5,38 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .elf import (
+    DF_1_PIE,
     ET_DYN,
     ET_EXEC,
     PF_X,
     PT_GNU_RELRO,
     PT_GNU_STACK,
+    PT_INTERP,
     SHT_DYNSYM,
     SHT_SYMTAB,
     ELFImage,
 )
+
+CANARY_SYMBOLS = frozenset({"__stack_chk_fail", "__stack_chk_fail_local", "__stack_chk_guard"})
 
 
 @dataclass(frozen=True)
 class HardenReport:
     relro: str
     pie: str
+    pie_kind: str
     nx: str
     canary: str
     fortify: str
     fortified_functions: tuple[str, ...]
+    textrel: bool
     score: int
     max_score: int
     recommendations: tuple[str, ...]
 
 
 def _is_fortified(name: str) -> bool:
-    return name.startswith("__") and name.endswith("_chk")
+    return name.endswith("_chk") and not name.startswith("__stack_chk")
 
 
 def analyze_binary(image: ELFImage) -> HardenReport:
@@ -41,10 +47,14 @@ def analyze_binary(image: ELFImage) -> HardenReport:
 
     if image.header.type == ET_DYN:
         pie = "yes"
+        has_interp = any(segment.type == PT_INTERP for segment in image.segments)
+        pie_kind = "pie" if has_interp or image.dynamic.flags_1 & DF_1_PIE else "shared"
     elif image.header.type == ET_EXEC:
         pie = "no"
+        pie_kind = "exec"
     else:
         pie = "unknown"
+        pie_kind = "other"
 
     stack_segments = [segment for segment in image.segments if segment.type == PT_GNU_STACK]
     if not stack_segments:
@@ -56,9 +66,7 @@ def analyze_binary(image: ELFImage) -> HardenReport:
 
     has_symbol_tables = any(section.type in (SHT_SYMTAB, SHT_DYNSYM) for section in image.sections)
     if has_symbol_tables:
-        canary = (
-            "yes" if any(symbol.name == "__stack_chk_fail" for symbol in image.symbols) else "no"
-        )
+        canary = "yes" if any(symbol.name in CANARY_SYMBOLS for symbol in image.symbols) else "no"
         fortified = tuple(
             sorted({symbol.name for symbol in image.symbols if _is_fortified(symbol.name)})
         )
@@ -68,6 +76,7 @@ def analyze_binary(image: ELFImage) -> HardenReport:
         fortified = ()
         fortify = "unknown"
 
+    textrel = image.dynamic.textrel
     score = sum(
         (
             relro == "full",
@@ -91,6 +100,10 @@ def analyze_binary(image: ELFImage) -> HardenReport:
         recommendations.append(
             "Build with -O2 -D_FORTIFY_SOURCE=3 so fortified libc calls are linked."
         )
+    if textrel:
+        recommendations.append(
+            "Rebuild with -fPIC and avoid text relocations (DT_TEXTREL is present)."
+        )
     if not recommendations:
         recommendations.append(
             "All five checked protections are enabled; no build changes required."
@@ -99,10 +112,12 @@ def analyze_binary(image: ELFImage) -> HardenReport:
     return HardenReport(
         relro=relro,
         pie=pie,
+        pie_kind=pie_kind,
         nx=nx,
         canary=canary,
         fortify=fortify,
         fortified_functions=fortified,
+        textrel=textrel,
         score=score,
         max_score=5,
         recommendations=tuple(recommendations),
