@@ -32,6 +32,8 @@ def report_to_dict(path: str, image: ELFImage, result: HardenReport) -> dict[str
             "nx": result.nx,
             "canary": result.canary,
             "fortify": result.fortify,
+            "ibt": result.ibt,
+            "shstk": result.shstk,
         },
         "fortified_functions": list(result.fortified_functions),
         "textrel": result.textrel,
@@ -52,6 +54,8 @@ def render_text(path: str, image: ELFImage, result: HardenReport) -> str:
         f"  nx: {result.nx}",
         f"  canary: {result.canary}",
         f"  fortify: {result.fortify}",
+        f"  ibt: {result.ibt}",
+        f"  shstk: {result.shstk}",
         f"  textrel: {'yes' if result.textrel else 'no'}",
         "fortified_functions: "
         + (", ".join(result.fortified_functions) if result.fortified_functions else "none"),

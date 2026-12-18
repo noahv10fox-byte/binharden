@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.3.0] - 2026-12-17
+
+### Added
+
+- Reads GNU property notes and reports `ibt` and `shstk` (`yes`, `no`, or
+  `unknown` without a note), with a build recommendation when a note exists
+  but does not advertise both CET features.
+- Shared the improved ELF parser with GNU property support.
+- New regression tests for CET fields, recommendations and report output.
+
 ## [0.2.0] - 2026-12-17
 
 ### Added

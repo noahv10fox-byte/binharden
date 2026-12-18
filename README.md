@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 
-_Version: 0.2.0_
+_Version: 0.3.0_
 
 `binharden` checks five protections on compiled ELF binaries — RELRO, PIE, NX,
 stack canary and FORTIFY — and prints a short report with concrete compiler
@@ -148,6 +148,15 @@ Extended ELF numbering (`PN_XNUM`, `e_shnum == 0` with section 0 counts, and
 `SHN_XINDEX` for the section-name table) is resolved like in the ELF
 specification.
 
+## CET reporting (0.3.0)
+
+`binharden` reads the `.note.gnu.property` note (or `PT_GNU_PROPERTY` segment)
+and adds `ibt` and `shstk` strings to the report (`yes`, `no`, or `unknown` when
+no property note is present). When a note exists but does not advertise both
+features, the recommendations include the `-fcf-protection` and
+`-Wl,-z,ibt,-z,shstk` build flags. The 0-5 score still covers RELRO, PIE, NX,
+canary and FORTIFY; CET is reported next to the score.
+
 ## Limits
 
 - Only ELF is supported (32/64-bit, little or big endian). PE, Mach-O and
@@ -174,6 +183,10 @@ specification.
 - A passing score is a quick check, not a complete security audit. The tool
   does not check CET/IBT/SHSTK, CFI, glibc version requirements or kernel
   hardening.
+
+- - `ibt`/`shstk` are `unknown` for files without a GNU property note and are not
+  part of the 0-5 score. The tool does not check runtime enforcement by the
+  kernel or CPU.
 
 ## Development
 

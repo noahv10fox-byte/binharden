@@ -30,6 +30,8 @@ class HardenReport:
     fortify: str
     fortified_functions: tuple[str, ...]
     textrel: bool
+    ibt: str
+    shstk: str
     score: int
     max_score: int
     recommendations: tuple[str, ...]
@@ -76,6 +78,13 @@ def analyze_binary(image: ELFImage) -> HardenReport:
         fortified = ()
         fortify = "unknown"
 
+    props = dict(image.gnu_properties)
+    x86 = image.header.machine in (3, 62)
+    has_props = bool(image.gnu_properties)
+    feature_word = props.get(0xC0000002 if x86 else 0xC0000000, 0)
+    ibt = ("yes" if feature_word & 0x1 else "no") if has_props else "unknown"
+    shstk = ("yes" if feature_word & 0x2 else "no") if has_props else "unknown"
+
     textrel = image.dynamic.textrel
     score = sum(
         (
@@ -100,6 +109,11 @@ def analyze_binary(image: ELFImage) -> HardenReport:
         recommendations.append(
             "Build with -O2 -D_FORTIFY_SOURCE=3 so fortified libc calls are linked."
         )
+    if has_props and (ibt != "yes" or shstk != "yes"):
+        recommendations.append(
+            "Build with -fcf-protection and link with -Wl,-z,ibt,-z,shstk so the "
+            "GNU property note advertises IBT and SHSTK."
+        )
     if textrel:
         recommendations.append(
             "Rebuild with -fPIC and avoid text relocations (DT_TEXTREL is present)."
@@ -118,6 +132,8 @@ def analyze_binary(image: ELFImage) -> HardenReport:
         fortify=fortify,
         fortified_functions=fortified,
         textrel=textrel,
+        ibt=ibt,
+        shstk=shstk,
         score=score,
         max_score=5,
         recommendations=tuple(recommendations),
